@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>사이버 인베이더 8-비트</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505; /* 아주 어두운 사이버펑크 배경 */
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace; /* 픽셀 느낌 폰트 */
+            overflow: hidden; /* 스크롤 방지 */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        #gameContainer {
+            position: relative;
+            border: 4px solid #0ff; /* 네온 블루 테두리 */
+            box-shadow: 0 0 15px #0ff;
+        }
+
+        canvas {
+            background: radial-gradient(circle, #1a1a2e 0%, #050505 100%); /* 약간의 깊이감 */
+            display: block;
+        }
+
+        /* 모바일 컨트롤 스타일 */
+        #controls {
+            display: none; /* 기본적으로 숨김 */
+            position: absolute;
+            bottom: 10px;
+            width: 100%;
+            justify-content: space-around;
+            pointer-events: none; /* 캔버스 클릭 방해 안 함 */
+        }
+
+        .btn {
+            width: 60px;
+            height: 60px;
+            background-color: rgba(255, 0, 255, 0.3); /* 네온 핑크 투명 버튼 */
+            border: 2px solid #f0f;
+            border-radius: 50%;
+            color: #f0f;
+            font-size: 24px;
+            font-weight: bold;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto; /* 터치 이벤트 허용 */
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        @media (max-width: 768px) {
+            #controls { display: flex; }
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas" width="480" height="640"></canvas>
+    <div id="controls">
+        <div class="btn" id="leftBtn">&lt;</div>
+        <div class="btn" id="fireBtn">F</div>
+        <div class="btn" id="rightBtn">&gt;</div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const WIDTH = canvas.width;
+    const HEIGHT = canvas.height;
+
+    // 게임 상태
+    let score = 0;
+    let level = 1;
+    let isGameOver = false;
+    let isWin = false;
+    const TOTAL_LEVELS = 10;
+
+    // 키 상태
+    const keys = { left: false, right: false, space: false };
+
+    // 엔티티 정의 (픽셀 아트 패턴)
+    const PLAYER_PATTERN = [
+        [0,0,1,0,0],
+        [0,1,1,1,0],
+        [1,1,1,1,1],
+        [1,0,1,0,1]
+    ];
+
+    const INVADER_PATTERNS = [
+        [ // Type 1
+            [0,0,1,0,0,1,0,0],
+            [0,1,0,1,1,0,1,0],
+            [1,1,1,1,1,1,1,1],
+            [1,0,1,1,1,1,0,1],
+            [1,0,1,0,0,1,0,1],
+            [0,0,0,1,1,0,0,0]
+        ],
+        [ // Type 2
+            [0,1,0,0,0,0,1,0],
+            [0,0,1,0,0,1,0,0],
+            [0,1,1,1,1,1,1,0],
+            [1,1,0,1,1,0,1,1],
+            [1,1,1,1,1,1,1,1],
+            [1,0,1,0,0,1,0,1],
+            [1,0,1,0,0,1,0,1],
+            [0,1,0,1,1,0,1,0]
+        ]
+    ];
+
+    // 색상 정의 (네온)
+    const COLORS = {
+        player: '#0ff', // 네온 블루
+        invader1: '#f0f', // 네온 핑크
+        invader2: '#0f0', // 네온 그린
+        bullet: '#fff',
+        grid: '#1a1a2e'
+    };
+
+    // 입체감 표현을 위한 픽셀 그리기 함수
+    function drawPixelArray(array, x, y, pixelSize, color, depth = 0) {
+        ctx.save();
+        ctx.fillStyle = color;
+        // 입체감을 위한 글로우 효과
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = color;
+
+        for (let r = 0; r < array.length; r++) {
+            for (let c = 0; c < array[r].length; c++) {
+                if (array[r][c]) {
+                    // 입체감을 위해 "옆면" 그리기 (약간 더 어두운 색)
+                    if (depth > 0) {
+                        ctx.fillStyle = ctx.shadowColor = 'rgba(0,0,0,0.5)';
+                        ctx.fillRect(x + c * pixelSize + depth, y + r * pixelSize + depth, pixelSize, pixelSize);
+                        ctx.fillStyle = ctx.shadowColor = color; // 다시 원래 색으로
+                    }
+                    ctx.fillRect(x + c * pixelSize, y + r * pixelSize, pixelSize, pixelSize);
+                }
+            }
+        }
+        ctx.restore();
+    }
+
+    // 클래스 정의
+    class Entity {
+        constructor(x, y, width, height, color) {
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.height = height;
+            this.color = color;
+            this.alive = true;
+        }
+    }
+
+    class Player extends Entity {
+        constructor() {
+            super(WIDTH / 2 - 20, HEIGHT - 60, 40, 32, COLORS.player);
+            this.speed = 5;
+            this.pixelSize = 8;
+        }
+        draw() {
+            drawPixelArray(PLAYER_PATTERN, this.x, this.y, this.pixelSize, this.color, 3);
+        }
+        update() {
+            if (keys.left && this.x > 0) this.x -= this.speed;
+            if (keys.right && this.x < WIDTH - this.width) this.x += this.speed;
+        }
+    }
+
+    class Bullet extends Entity {
+        constructor(x, y, dy, color) {
+            super(x, y, 4, 12, color);
+            this.dy = dy;
+        }
+        draw() {
+            ctx.fillStyle = this.color;
+            ctx.shadowBlur = 5;
+            ctx.shadowColor = this.color;
+            ctx.fillRect(this.x, this.y, this.width, this.height);
+        }
+        update() {
+            this.y += this.dy;
+            if (this.y < 0 || this.y > HEIGHT) this.alive = false;
+        }
+    }
+
+    class Invader extends Entity {
+        constructor(x, y, type) {
+            super(x, y, 32, 24, type === 0 ? COLORS.invader1 : COLORS.invader2);
+            this.type = type;
+            this.pattern = INVADER_PATTERNS[type];
+            this.pixelSize = 4;
+        }
+        draw() {
+            drawPixelArray(this.pattern, this.x, this.y, this.pixelSize, this.color, 2);
+        }
+    }
+
+    // 게임 인스턴스
+    const player = new Player();
+    let bullets = [];
+    let invaders = [];
+    let invaderVelocity = { dx: 1, dy: 0 };
+    let invaderFireRate = 0.005; // 레벨 1 기본 발사 확률
+
+    function initLevel() {
+        invaders = [];
+        const rows = 5;
+        const cols = 8;
+        const padding = 10;
+        const startX = (WIDTH - (cols * (32 + padding))) / 2;
+
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                const type = r < 2 ? 0 : 1;
+                invaders.push(new Invader(startX + c * (32 + padding), 50 + r * (24 + padding), type));
+            }
+        }
+
+        // 5레벨마다 난이도 상승
+        if (level > 1 && (level - 1) % 5 === 0) {
+            invaderVelocity.dx *= 1.5; // 속도 증가
+            invaderFireRate += 0.002; // 발사 빈도 증가
+        } else if (level === 1) {
+            invaderVelocity = { dx: 1, dy: 0 };
+            invaderFireRate = 0.005;
+        }
+    }
+
+    // 입력 처리
+    window.addEventListener('keydown', e => {
+        if (e.key === 'ArrowLeft') keys.left = true;
+        if (e.key === 'ArrowRight') keys.right = true;
+        if (e.key === ' ' || e.key === 'Spacebar') {
+            if (!isGameOver && !isWin) bullets.push(new Bullet(player.x + player.width / 2 - 2, player.y, -8, COLORS.bullet));
+            if (isGameOver) restartGame();
+        }
+    });
+    window.addEventListener('keyup', e => {
+        if (e.key === 'ArrowLeft') keys.left = false;
+        if (e.key === 'ArrowRight') keys.right = false;
+    });
+
+    // 모바일 터치 이벤트
+    function addTouchListener(id, key) {
+        const btn = document.getElementById(id);
+        btn.addEventListener('touchstart', e => { e.preventDefault(); keys[key] = true; });
+        btn.addEventListener('touchend', e => { e.preventDefault(); keys[key] = false; });
+    }
+    addTouchListener('leftBtn', 'left');
+    addTouchListener('rightBtn', 'right');
+    document.getElementById('fireBtn').addEventListener('touchstart', e => {
+        e.preventDefault();
+        if (!isGameOver && !isWin) bullets.push(new Bullet(player.x + player.width / 2 - 2, player.y, -8, COLORS.bullet));
+        if (isGameOver) restartGame();
+    });
+
+    function restartGame() {
+        score = 0;
+        level = 1;
+        isGameOver = false;
+        isWin = false;
+        player.x = WIDTH / 2 - 20;
+        initLevel();
+        gameLoop();
+    }
+
+    // 충돌 감지
+    function checkCollision(rect1, rect2) {
+        return rect1.x < rect2.x + rect2.width &&
+               rect1.x + rect1.width > rect2.x &&
+               rect1.y < rect2.y + rect2.height &&
+               rect1.y + rect1.height > rect2.y;
+    }
+
+    // 입체 배경 (원근감 격자) 그리기
+    function drawGrid() {
+        ctx.strokeStyle = COLORS.grid;
+        ctx.lineWidth = 1;
+        // 가로선
+        for (let y = HEIGHT / 2; y < HEIGHT; y += 20) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(WIDTH, y);
+            ctx.stroke();
+        }
+        // 세로선 (원근감)
+        const vLines = 15;
+        for (let i = 0; i <= vLines; i++) {
+            ctx.beginPath();
+            const xTop = (WIDTH / vLines) * i;
+            const xBottom = (WIDTH / vLines) * i;
+            ctx.moveTo(xTop, HEIGHT / 2);
+            // 바닥으로 갈수록 퍼지게 설정 (원근감)
+            ctx.lineTo(xBottom * 2 - WIDTH / 2, HEIGHT);
+            ctx.stroke();
+        }
+    }
+
+    // 불꽃 효과 생성기
+    let particles = [];
+    function createFirework(x, y) {
+        const count = 30;
+        const color = `hsl(${Math.random() * 360}, 100%, 50%)`;
+        for (let i = 0; i < count; i++) {
+            particles.push({
+                x, y,
+                dx: (Math.random() - 0.5) * 6,
+                dy: (Math.random() - 0.5) * 6,
+                size: Math.random() * 3 + 1,
+                color,
+                life: 100
+            });
+        }
+    }
+
+    function updateParticles() {
+        particles.forEach((p, i) => {
+            p.x += p.dx;
+            p.y += p.dy;
+            p.life--;
+            if (p.life <= 0) particles.splice(i, 1);
+        });
+    }
+
+    function drawParticles() {
+        particles.forEach(p => {
+            ctx.fillStyle = p.color;
+            ctx.shadowBlur = p.size * 2;
+            ctx.shadowColor = p.color;
+            ctx.fillRect(p.x, p.y, p.size, p.size);
+        });
+    }
+
+    // 게임 루프
+    function update() {
+        if (isGameOver || isWin) {
+            if (isWin) updateParticles();
+            return;
+        }
+
+        player.update();
+        bullets.forEach(b => b.update());
+        bullets = bullets.filter(b => b.alive);
+
+        // 외계인 이동 logic
+        let edgeReached = false;
+        invaders.forEach(inv => {
+            inv.x += invaderVelocity.dx;
+            if (inv.x > WIDTH - inv.width || inv.x < 0) edgeReached = true;
+
+            // 외계인 발사
+            if (Math.random() < invaderFireRate) {
+                bullets.push(new Bullet(inv.x + inv.width / 2, inv.y + inv.height, 4, inv.color));
+            }
+        });
+
+        if (edgeReached) {
+            invaderVelocity.dx *= -1;
+            invaders.forEach(inv => inv.y += 20); // 아래로 이동
+        }
+
+        // 충돌 체크
+        bullets.forEach(b => {
+            if (b.dy < 0) { // 플레이어 총알
+                invaders.forEach(inv => {
+                    if (inv.alive && checkCollision(b, inv)) {
+                        inv.alive = false;
+                        b.alive = false;
+                        score += 10;
+                    }
+                });
+            } else { // 외계인 총알
+                if (checkCollision(b, player)) {
+                    isGameOver = true;
+                }
+            }
+        });
+
+        invaders = invaders.filter(inv => inv.alive);
+
+        // 게임 오버 조건: 외계인이 바닥에 닿음
+        invaders.forEach(inv => {
+            if (inv.y + inv.height > player.y) isGameOver = true;
+        });
+
+        // 레벨 클리어 및 최종 승리 조건
+        if (invaders.length === 0) {
+            if (level === TOTAL_LEVELS) {
+                isWin = true;
+                for (let i = 0; i < 5; i++) { // 승리 시 불꽃 생성
+                    createFirework(Math.random() * WIDTH, Math.random() * HEIGHT / 2);
+                }
+            } else {
+                level++;
+                bullets = [];
+                initLevel();
+            }
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, WIDTH, HEIGHT);
+        drawGrid(); // 입체 배경
+
+        if (isWin) {
+            ctx.fillStyle = '#f0f';
+            ctx.shadowBlur = 20; ctx.shadowColor = '#f0f';
+            ctx.font = '40px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText("MISSION COMPLETE!", WIDTH / 2, HEIGHT / 2);
+            ctx.font = '20px Courier New';
+            ctx.fillText(`Final Score: ${score}`, WIDTH / 2, HEIGHT / 2 + 40);
+            drawParticles(); // 불꽃 그리기
+            return;
+        }
+
+        if (isGameOver) {
+            ctx.fillStyle = '#f00';
+            ctx.shadowBlur = 20; ctx.shadowColor = '#f00';
+            ctx.font = '40px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText("GAME OVER", WIDTH / 2, HEIGHT / 2);
+            ctx.fillStyle = '#fff';
+            ctx.font = '20px Courier New';
+            ctx.fillText("Press Space or Touch F to Restart", WIDTH / 2, HEIGHT / 2 + 40);
+            return;
+        }
+
+        player.draw();
+        invaders.forEach(inv => inv.draw());
+        bullets.forEach(b => b.draw());
+
+        // UI 그리기
+        ctx.fillStyle = COLORS.player;
+        ctx.shadowBlur = 5; ctx.shadowColor = COLORS.player;
+        ctx.font = '20px Courier New';
+        ctx.textAlign = 'left';
+        ctx.fillText(`Score: ${score}`, 10, 30);
+        ctx.textAlign = 'right';
+        ctx.fillText(`Level: ${level}/${TOTAL_LEVELS}`, WIDTH - 10, 30);
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    // 게임 시작
+    initLevel();
+    gameLoop();
+
+</script>
+</body>
+</html>
